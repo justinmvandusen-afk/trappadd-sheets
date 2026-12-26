@@ -1,0 +1,99 @@
+import { Capacitor } from "@capacitor/core";
+import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
+import { db } from "./db";
+import { normalizeCharacter, uid, type Backup, type Character, type Game } from "./types";
+
+export async function makeBackup(gameId?: string): Promise<Backup> {
+  const games = (await db.allGames()).filter((g) => !gameId || g.id === gameId);
+  const characters = (await db.allCharacters()).filter((c) => !gameId || c.gameId === gameId);
+  return { app: "trappadd-sheets", version: 1, exportedAt: new Date().toISOString(), games, characters };
+}
+
+/** Save a file the user can keep: a download on Windows/desktop, the share sheet on phones. */
+export async function saveFile(filename: string, text: string) {
+  if (Capacitor.isNativePlatform()) {
+    const res = await Filesystem.writeFile({ path: filename, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
+    await Share.share({ title: filename, url: res.uri, dialogTitle: "Save your backup" });
+    return;
+  }
+  const blob = new Blob([text], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+export interface ImportSummary { games: number; characters: number }
+
+/**
+ * Merge a backup into this device. Records with the same id are replaced only if the backup's copy is
+ * newer, so restoring an old backup never overwrites newer edits. Nothing here is deleted.
+ */
+export async function importBackup(text: string): Promise<ImportSummary> {
+  let data: Partial<Backup>;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("That file isn't a TrapPadd Sheets backup.");
+  }
+  if (!data || !Array.isArray(data.games) || !Array.isArray(data.characters)) {
+    throw new Error("That file isn't a TrapPadd Sheets backup.");
+  }
+  const existingGames = new Map((await db.allGames()).map((g) => [g.id, g]));
+  const existingChars = new Map((await db.allCharacters()).map((c) => [c.id, c]));
+  let g = 0, c = 0;
+  for (const raw of data.games as Partial<Game>[]) {
+    if (!raw || typeof raw.name !== "string") continue;
+    const game = { notes: "", createdAt: Date.now(), updatedAt: Date.now(), ...raw, id: raw.id || uid() } as Game;
+    const cur = existingGames.get(game.id);
+    if (cur && cur.updatedAt >= game.updatedAt) continue;
+    await db.putGame(game);
+    g++;
+  }
+  const gameIds = new Set([...existingGames.keys(), ...(data.games as Partial<Game>[]).map((x) => x.id as string)]);
+  for (const raw of data.characters as Character[]) {
+    if (!raw || !raw.gameId || !gameIds.has(raw.gameId)) continue;
+    const ch = normalizeCharacter(raw);
+    const cur = existingChars.get(ch.id);
+    if (cur && cur.updatedAt >= ch.updatedAt) continue;
+    await db.putCharacter(ch);
+    c++;
+  }
+  return { games: g, characters: c };
+}
+
+export function pickFile(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      resolve(f ? await f.text() : null);
+    };
+    input.click();
+  });
+}
+
+/** Shrink a picked photo so sheets stay small and fast. */
+export function readPortrait(file: File, max = 480): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => reject(new Error("Couldn't read that picture."));
+    img.src = url;
+  });
+}
