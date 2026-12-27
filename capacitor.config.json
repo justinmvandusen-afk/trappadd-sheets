@@ -1,0 +1,8 @@
+{
+  "appId": "com.okanthill.trappaddsheets",
+  "appName": "TrapPadd Sheets",
+  "webDir": "dist",
+  "backgroundColor": "#0c0908",
+  "android": { "allowMixedContent": false },
+  "ios": { "contentInset": "never" }
+}
