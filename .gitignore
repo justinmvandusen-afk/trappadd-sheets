@@ -1,0 +1,14 @@
+node_modules
+dist
+release
+android/app/build
+android/.gradle
+ios/App/Pods
+ios/App/build
+*.apk
+*.zip
+build
+*.log
+android/local.properties
+.github
+*.command
